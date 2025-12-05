@@ -1,6 +1,6 @@
 """Test sandbox integrations with upload/download functionality.
 
-This module tests sandbox backends (RunLoop, Daytona, Modal) with support for
+This module tests sandbox backends (RunLoop, Daytona, Modal, E2B) with support for
 optional sandbox reuse to reduce test execution time.
 
 Set REUSE_SANDBOX=1 environment variable to reuse sandboxes across tests within
@@ -20,7 +20,10 @@ from deepagents_cli.integrations.sandbox_factory import create_sandbox
 class BaseSandboxIntegrationTest(ABC):
     """Base class for sandbox integration tests.
 
-    Subclasses must implement the `sandbox` fixture to provide a sandbox instance.
+    Subclasses must implement:
+    - `sandbox` fixture: provides a sandbox instance for testing
+    - `killed_sandbox` fixture: provides a killed sandbox for unavailability tests
+
     All test methods are defined here and will be inherited by concrete test classes.
     """
 
@@ -28,6 +31,16 @@ class BaseSandboxIntegrationTest(ABC):
     @abstractmethod
     def sandbox(self) -> Iterator[SandboxBackendProtocol]:
         """Provide a sandbox instance for testing."""
+        ...
+
+    @pytest.fixture(scope="class")
+    @abstractmethod
+    def killed_sandbox(self) -> Iterator[SandboxBackendProtocol]:
+        """Provide a killed sandbox for unavailability tests.
+
+        Creates a fresh sandbox, verifies it works, shuts it down,
+        and yields the dead backend.
+        """
         ...
 
     def test_sandbox_creation(self, sandbox: SandboxBackendProtocol) -> None:
@@ -156,6 +169,133 @@ class BaseSandboxIntegrationTest(ABC):
         # At least verify we got responses with proper paths
         for i, resp in enumerate(upload_responses):
             assert resp.path == files[i][0]
+
+    def test_execute_command_failure_returns_exit_code(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test that a failing command returns ExecuteResponse with exit code, not exception."""
+        result = sandbox.execute("exit 42")
+
+        # Should return a proper response, not raise an exception
+        assert result.exit_code == 42
+        assert result.truncated is False
+
+    def test_execute_sandbox_survives_command_failure(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test that sandbox remains usable after a command failure."""
+        # First command fails
+        fail_result = sandbox.execute("exit 1")
+        assert fail_result.exit_code == 1
+
+        # Sandbox should still work
+        success_result = sandbox.execute('echo "still working"')
+        assert success_result.exit_code == 0
+        assert "still working" in success_result.output
+
+    def test_execute_command_not_found(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test that command-not-found returns proper exit code and error message."""
+        result = sandbox.execute("nonexistent_command_xyz_123")
+
+        # Should return exit code 127 (command not found)
+        assert result.exit_code == 127
+        assert (
+            "not found" in result.output.lower()
+            or "command not found" in result.output.lower()
+        )
+
+    def test_execute_captures_stderr(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test that stderr is captured in the output for failing commands."""
+        result = sandbox.execute("ls /nonexistent_directory_xyz")
+
+        # Should have non-zero exit code
+        assert result.exit_code != 0
+        # Error message should be captured
+        assert (
+            "no such file" in result.output.lower()
+            or "cannot access" in result.output.lower()
+        )
+
+    def test_execute_multiple_consecutive_failures(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test that multiple consecutive failures don't break the sandbox."""
+        # Run several failing commands
+        for exit_code in [1, 2, 42, 127]:
+            result = sandbox.execute(f"exit {exit_code}")
+            assert result.exit_code == exit_code
+
+        # Sandbox should still work
+        success_result = sandbox.execute("echo success")
+        assert success_result.exit_code == 0
+        assert "success" in success_result.output
+
+    def test_execute_interleaved_success_and_failure(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test interleaved successful and failing commands."""
+        # Fail
+        r1 = sandbox.execute("exit 1")
+        assert r1.exit_code == 1
+
+        # Succeed
+        r2 = sandbox.execute("echo step1")
+        assert r2.exit_code == 0
+        assert "step1" in r2.output
+
+        # Fail again
+        r3 = sandbox.execute("false")  # false always returns 1
+        assert r3.exit_code == 1
+
+        # Succeed again
+        r4 = sandbox.execute("echo step2")
+        assert r4.exit_code == 0
+        assert "step2" in r4.output
+
+    def test_execute_with_environment_variables(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test command execution with environment variables."""
+        result = sandbox.execute("export MY_VAR=hello && echo $MY_VAR")
+
+        assert result.exit_code == 0
+        assert "hello" in result.output
+
+    def test_execute_multiline_command(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test executing multiple commands in sequence."""
+        result = sandbox.execute("echo line1 && echo line2 && echo line3")
+
+        assert result.exit_code == 0
+        assert "line1" in result.output
+        assert "line2" in result.output
+        assert "line3" in result.output
+
+    def test_execute_pipeline(
+        self, sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test executing a pipeline of commands."""
+        result = sandbox.execute("echo 'hello world' | tr 'a-z' 'A-Z'")
+
+        assert result.exit_code == 0
+        assert "HELLO WORLD" in result.output
+
+    def test_execute_on_killed_sandbox_raises_exception(
+        self, killed_sandbox: SandboxBackendProtocol
+    ) -> None:
+        """Test that executing a command on a killed sandbox raises an exception.
+
+        This simulates what happens when a sandbox times out or is killed externally.
+        The backend should raise an exception to signal that the CLI should exit.
+        """
+        # Try to execute a command on the killed sandbox - should raise
+        with pytest.raises(Exception):
+            killed_sandbox.execute("echo should fail")
 
     @pytest.mark.skip(reason="Error handling not implemented yet.")
     def test_partial_success_download(self, sandbox: SandboxBackendProtocol) -> None:
@@ -301,6 +441,19 @@ class TestRunLoopIntegration(BaseSandboxIntegrationTest):
         with create_sandbox("runloop") as sandbox:
             yield sandbox
 
+    @pytest.fixture(scope="class")
+    def killed_sandbox(self) -> Iterator[SandboxBackendProtocol]:
+        """Provide a killed RunLoop sandbox for unavailability tests."""
+        with create_sandbox("runloop") as backend:
+            # Verify the sandbox works before killing
+            result = backend.execute("echo hello")
+            assert result.exit_code == 0, "Sandbox should work before being killed"
+
+            # Shut down the sandbox
+            backend._client.devboxes.shutdown(id=backend._devbox_id)  # type: ignore[attr-defined]
+
+            yield backend
+
 
 class TestDaytonaIntegration(BaseSandboxIntegrationTest):
     """Test Daytona backend integration."""
@@ -311,6 +464,19 @@ class TestDaytonaIntegration(BaseSandboxIntegrationTest):
         with create_sandbox("daytona") as sandbox:
             yield sandbox
 
+    @pytest.fixture(scope="class")
+    def killed_sandbox(self) -> Iterator[SandboxBackendProtocol]:
+        """Provide a killed Daytona sandbox for unavailability tests."""
+        with create_sandbox("daytona") as backend:
+            # Verify the sandbox works before killing
+            result = backend.execute("echo hello")
+            assert result.exit_code == 0, "Sandbox should work before being killed"
+
+            # Shut down the sandbox
+            backend._sandbox.delete()  # type: ignore[attr-defined]
+
+            yield backend
+
 
 class TestModalIntegration(BaseSandboxIntegrationTest):
     """Test Modal backend integration."""
@@ -320,3 +486,39 @@ class TestModalIntegration(BaseSandboxIntegrationTest):
         """Provide a Modal sandbox instance."""
         with create_sandbox("modal") as sandbox:
             yield sandbox
+
+    @pytest.fixture(scope="class")
+    def killed_sandbox(self) -> Iterator[SandboxBackendProtocol]:
+        """Provide a killed Modal sandbox for unavailability tests."""
+        with create_sandbox("modal") as backend:
+            # Verify the sandbox works before killing
+            result = backend.execute("echo hello")
+            assert result.exit_code == 0, "Sandbox should work before being killed"
+
+            # Shut down the sandbox
+            backend._sandbox.terminate()  # type: ignore[attr-defined]
+
+            yield backend
+
+
+class TestE2BIntegration(BaseSandboxIntegrationTest):
+    """Test E2B backend integration."""
+
+    @pytest.fixture(scope="class")
+    def sandbox(self) -> Iterator[BaseSandbox]:
+        """Provide an E2B sandbox instance."""
+        with create_sandbox("e2b") as sandbox:
+            yield sandbox
+
+    @pytest.fixture(scope="class")
+    def killed_sandbox(self) -> Iterator[SandboxBackendProtocol]:
+        """Provide a killed E2B sandbox for unavailability tests."""
+        with create_sandbox("e2b") as backend:
+            # Verify the sandbox works before killing
+            result = backend.execute("echo hello")
+            assert result.exit_code == 0, "Sandbox should work before being killed"
+
+            # Shut down the sandbox
+            backend._sandbox.kill()  # type: ignore[attr-defined]
+
+            yield backend

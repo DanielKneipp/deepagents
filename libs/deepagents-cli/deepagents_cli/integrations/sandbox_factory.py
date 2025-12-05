@@ -266,10 +266,88 @@ def create_daytona_sandbox(
             console.print(f"[yellow]⚠ Cleanup failed: {e}[/yellow]")
 
 
+@contextmanager
+def create_e2b_sandbox(
+    *, sandbox_id: str | None = None, setup_script_path: str | None = None
+) -> Generator[SandboxBackendProtocol, None, None]:
+    """Create or connect to E2B sandbox.
+
+    Args:
+        sandbox_id: Optional existing sandbox ID to reuse
+        setup_script_path: Optional path to setup script to run after sandbox starts
+
+    Yields:
+        E2BBackend instance
+
+    Raises:
+        ImportError: E2B SDK not installed
+        ValueError: E2B_API_KEY not set
+        RuntimeError: Sandbox failed to start within timeout
+        FileNotFoundError: Setup script not found
+        RuntimeError: Setup script failed
+    """
+    from e2b_code_interpreter import Sandbox
+
+    from deepagents_cli.integrations.e2b import E2BBackend
+
+    api_key = os.environ.get("E2B_API_KEY")
+    if not api_key:
+        msg = "E2B_API_KEY environment variable not set"
+        raise ValueError(msg)
+
+    console.print("[yellow]Starting E2B sandbox...[/yellow]")
+
+    if sandbox_id:
+        # Connect to existing sandbox
+        sandbox = Sandbox.connect(sandbox_id)
+        should_cleanup = False
+    else:
+        # Create new sandbox
+        sandbox = Sandbox.create()
+        sandbox_id = sandbox.sandbox_id
+        should_cleanup = True
+
+        # Poll until running (E2B may require this)
+        for _ in range(90):  # 180s timeout (90 * 2s)
+            # Check if sandbox is ready by attempting a simple command
+            try:
+                result = sandbox.commands.run("echo ready", timeout=5)
+                if result.exit_code == 0:
+                    break
+            except Exception:
+                pass
+            time.sleep(2)
+        else:
+            try:
+                # Clean up if possible
+                sandbox.kill()
+            finally:
+                msg = "E2B sandbox failed to start within 180 seconds"
+                raise RuntimeError(msg)
+
+    backend = E2BBackend(sandbox)
+    console.print(f"[green]✓ E2B sandbox ready: {backend.id}[/green]")
+
+    # Run setup script if provided
+    if setup_script_path:
+        _run_sandbox_setup(backend, setup_script_path)
+    try:
+        yield backend
+    finally:
+        if should_cleanup:
+            console.print(f"[dim]Terminating E2B sandbox {sandbox_id}...[/dim]")
+            try:
+                sandbox.kill()
+                console.print(f"[dim]✓ E2B sandbox {sandbox_id} terminated[/dim]")
+            except Exception as e:
+                console.print(f"[yellow]⚠ Cleanup failed: {e}[/yellow]")
+
+
 _PROVIDER_TO_WORKING_DIR = {
     "modal": "/workspace",
     "runloop": "/home/user",
     "daytona": "/home/daytona",
+    "e2b": "/home/user",
 }
 
 
@@ -278,6 +356,7 @@ _SANDBOX_PROVIDERS = {
     "modal": create_modal_sandbox,
     "runloop": create_runloop_sandbox,
     "daytona": create_daytona_sandbox,
+    "e2b": create_e2b_sandbox,
 }
 
 
@@ -294,7 +373,7 @@ def create_sandbox(
     the appropriate provider-specific context manager.
 
     Args:
-        provider: Sandbox provider ("modal", "runloop", "daytona")
+        provider: Sandbox provider ("modal", "runloop", "daytona", "e2b")
         sandbox_id: Optional existing sandbox ID to reuse
         setup_script_path: Optional path to setup script to run after sandbox starts
 
@@ -318,7 +397,7 @@ def get_available_sandbox_types() -> list[str]:
     """Get list of available sandbox provider types.
 
     Returns:
-        List of sandbox type names (e.g., ["modal", "runloop", "daytona"])
+        List of sandbox type names (e.g., ["modal", "runloop", "daytona", "e2b"])
     """
     return list(_SANDBOX_PROVIDERS.keys())
 
@@ -327,7 +406,7 @@ def get_default_working_dir(provider: str) -> str:
     """Get the default working directory for a given sandbox provider.
 
     Args:
-        provider: Sandbox provider name ("modal", "runloop", "daytona")
+        provider: Sandbox provider name ("modal", "runloop", "daytona", "e2b")
 
     Returns:
         Default working directory path as string
