@@ -96,8 +96,8 @@ def get_system_prompt(assistant_id: str, sandbox_type: str | None = None) -> str
 
     Args:
         assistant_id: The agent identifier for path references
-        sandbox_type: Type of sandbox provider ("modal", "runloop", "daytona").
-                     If None, agent is operating in local mode.
+        sandbox_type: Type of sandbox provider ("modal", "runloop", "daytona", "e2b").
+                      If None, agent is operating in local mode.
 
     Returns:
         The system prompt string (without agent.md content)
@@ -347,7 +347,7 @@ def create_cli_agent(
         tools: Additional tools to provide to agent (default: empty list)
         sandbox: Optional sandbox backend for remote execution (e.g., ModalBackend).
                  If None, uses local filesystem + shell.
-        sandbox_type: Type of sandbox provider ("modal", "runloop", "daytona").
+        sandbox_type: Type of sandbox provider ("modal", "runloop", "daytona", "e2b")
                      Used for system prompt generation.
         system_prompt: Override the default system prompt. If None, generates one
                       based on sandbox_type and assistant_id.

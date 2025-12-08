@@ -47,7 +47,7 @@ format format_diff:
 
 format_unsafe:
 	[ "$(PYTHON_FILES)" = "" ] || uv run ruff format --unsafe-fixes $(PYTHON_FILES)
-	
+
 
 ######################
 # HELP
@@ -62,5 +62,3 @@ help:
 	@echo 'test                         - run unit tests'
 	@echo 'test TEST_FILE=<test_file>   - run all tests in file'
 	@echo '-- DOCUMENTATION tasks are from the top-level Makefile --'
-
-
