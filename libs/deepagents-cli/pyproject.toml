@@ -19,6 +19,7 @@ dependencies = [
   "markdownify>=0.13.0",
   "langchain>=1.0.7",
   "runloop-api-client>=0.69.0",
+  "agentic-sandbox",
 ]
 
 [project.scripts]
@@ -120,3 +121,4 @@ warn_return_any = false
 
 [tool.uv.sources]
 deepagents = { path = "../deepagents" }
+agentic-sandbox = { git = "https://github.com/DanielKneipp/agent-sandbox", subdirectory = "clients/python/agentic-sandbox-client", rev = "9ba242645701b6d9133ce08153cd9d126747d687" }

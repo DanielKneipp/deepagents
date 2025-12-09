@@ -343,11 +343,88 @@ def create_e2b_sandbox(
                 console.print(f"[yellow]⚠ Cleanup failed: {e}[/yellow]")
 
 
+@contextmanager
+def create_k8s_sandbox(
+    *, sandbox_id: str | None = None, setup_script_path: str | None = None
+) -> Generator[SandboxBackendProtocol, None, None]:
+    """Create or connect to Kubernetes Agent Sandbox.
+
+    Supports two connection modes:
+    - Developer Mode (default): Uses kubectl port-forward for local development
+    - Production Mode: Uses Gateway discovery when K8S_SANDBOX_GATEWAY is set
+
+    Args:
+        sandbox_id: Optional existing sandbox claim name to reuse
+        setup_script_path: Optional path to setup script to run after sandbox starts
+
+    Yields:
+        K8sBackend instance
+
+    Raises:
+        ImportError: agentic-sandbox SDK not installed
+        RuntimeError: Sandbox failed to start or kubectl not configured
+
+    Environment Variables:
+        K8S_SANDBOX_TEMPLATE: SandboxTemplate name (default: python-sandbox-template)
+        K8S_SANDBOX_NAMESPACE: Kubernetes namespace for sandboxes (default: default)
+        K8S_SANDBOX_GATEWAY: Gateway name - enables production mode if set
+        K8S_SANDBOX_GATEWAY_NAMESPACE: Namespace where Gateway lives (default: default)
+    """
+    from agentic_sandbox import SandboxClient
+
+    from deepagents_cli.integrations.k8s import K8sBackend
+
+    # Read configuration from environment
+    template_name = os.environ.get("K8S_SANDBOX_TEMPLATE", "ubuntu-sandbox-template")
+    namespace = os.environ.get("K8S_SANDBOX_NAMESPACE", "default")
+    gateway_name = os.environ.get("K8S_SANDBOX_GATEWAY")  # None = dev mode
+    gateway_namespace = os.environ.get("K8S_SANDBOX_GATEWAY_NAMESPACE", "default")
+
+    # Log connection mode
+    if gateway_name:
+        console.print(
+            f"[yellow]Starting K8s sandbox (production mode, gateway: {gateway_name})...[/yellow]"
+        )
+    else:
+        console.print("[yellow]Starting K8s sandbox (dev mode, kubectl port-forward)...[/yellow]")
+
+    # Note: The SDK doesn't directly support reconnecting to an existing sandbox
+    # by claim_name. The sandbox_id parameter is accepted for API consistency
+    # but currently only new sandboxes are created.
+    # TODO: implement this
+    if sandbox_id:
+        console.print(
+            f"[dim]Note: Reconnecting to existing K8s sandbox {sandbox_id} "
+            "is not yet fully supported by the SDK[/dim]"
+        )
+
+    # Create SandboxClient with appropriate connection mode
+    # The SDK manages the sandbox lifecycle via context manager
+    with SandboxClient(
+        template_name=template_name,
+        namespace=namespace,
+        gateway_name=gateway_name,
+        gateway_namespace=gateway_namespace,
+    ) as sandbox:
+        backend = K8sBackend(sandbox)
+        console.print(f"[green]✓ K8s sandbox ready: {backend.id}[/green]")
+
+        # Run setup script if provided
+        if setup_script_path:
+            _run_sandbox_setup(backend, setup_script_path)
+
+        yield backend
+
+        # Cleanup is handled automatically by the SDK's context manager
+        console.print(f"[dim]✓ K8s sandbox {backend.id} terminated[/dim]")
+
+
 _PROVIDER_TO_WORKING_DIR = {
     "modal": "/workspace",
     "runloop": "/home/user",
     "daytona": "/home/daytona",
     "e2b": "/home/user",
+    "k8s": "/home/user",
 }
 
 
@@ -357,6 +434,7 @@ _SANDBOX_PROVIDERS = {
     "runloop": create_runloop_sandbox,
     "daytona": create_daytona_sandbox,
     "e2b": create_e2b_sandbox,
+    "k8s": create_k8s_sandbox,
 }
 
 
@@ -373,7 +451,7 @@ def create_sandbox(
     the appropriate provider-specific context manager.
 
     Args:
-        provider: Sandbox provider ("modal", "runloop", "daytona", "e2b")
+        provider: Sandbox provider ("modal", "runloop", "daytona", "e2b", "k8s")
         sandbox_id: Optional existing sandbox ID to reuse
         setup_script_path: Optional path to setup script to run after sandbox starts
 
@@ -397,7 +475,7 @@ def get_available_sandbox_types() -> list[str]:
     """Get list of available sandbox provider types.
 
     Returns:
-        List of sandbox type names (e.g., ["modal", "runloop", "daytona", "e2b"])
+        List of sandbox type names (e.g., ["modal", "runloop", "daytona", "e2b", "k8s"])
     """
     return list(_SANDBOX_PROVIDERS.keys())
 
@@ -406,7 +484,7 @@ def get_default_working_dir(provider: str) -> str:
     """Get the default working directory for a given sandbox provider.
 
     Args:
-        provider: Sandbox provider name ("modal", "runloop", "daytona", "e2b")
+        provider: Sandbox provider name ("modal", "runloop", "daytona", "e2b", "k8s")
 
     Returns:
         Default working directory path as string

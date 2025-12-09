@@ -109,7 +109,7 @@ def parse_args():
     )
     parser.add_argument(
         "--sandbox",
-        choices=["none", "modal", "daytona", "runloop", "e2b"],
+        choices=["none", "modal", "daytona", "runloop", "e2b", "k8s"],
         default="none",
         help="Remote sandbox for code execution (default: none - local only)",
     )
@@ -334,7 +334,7 @@ async def main(
     Args:
         assistant_id: Agent identifier for memory storage
         session_state: Session state with auto-approve settings
-        sandbox_type: Type of sandbox ("none", "modal", "runloop", "daytona", "e2b")
+        sandbox_type: Type of sandbox ("none", "modal", "runloop", "daytona", "e2b", "k8s")
         sandbox_id: Optional existing sandbox ID to reuse
         setup_script_path: Optional path to setup script to run in sandbox
     """
