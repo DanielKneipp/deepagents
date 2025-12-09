@@ -522,3 +522,48 @@ class TestE2BIntegration(BaseSandboxIntegrationTest):
             backend._sandbox.kill()  # type: ignore[attr-defined]
 
             yield backend
+
+
+class TestK8sIntegration(BaseSandboxIntegrationTest):
+    """Test Kubernetes Agent Sandbox backend integration.
+
+    Prerequisites:
+    - Running Kubernetes cluster with Agent Sandbox controller
+    - kubectl configured and authenticated
+    - SandboxTemplate 'python-sandbox-template' in 'default' namespace
+
+    Environment Variables:
+    - K8S_SANDBOX_TEMPLATE: SandboxTemplate name (default: python-sandbox-template)
+    - K8S_SANDBOX_NAMESPACE: Kubernetes namespace (default: default)
+    - K8S_SANDBOX_GATEWAY: Gateway name for production mode (optional)
+    - K8S_SANDBOX_GATEWAY_NAMESPACE: Gateway namespace (default: default)
+    """
+
+    @pytest.fixture(scope="class")
+    def sandbox(self) -> Iterator[BaseSandbox]:
+        """Provide a K8s sandbox instance."""
+        with create_sandbox("k8s") as sandbox:
+            yield sandbox
+
+    @pytest.fixture(scope="class")
+    def killed_sandbox(self) -> Iterator[SandboxBackendProtocol]:
+        """Provide a killed K8s sandbox for unavailability tests.
+
+        Note: The K8s SDK manages sandbox lifecycle via context manager.
+        We simulate a killed sandbox by terminating the port-forward process,
+        which breaks the connection immediately.
+        """
+        with create_sandbox("k8s") as backend:
+            # Verify the sandbox works before killing
+            result = backend.execute("echo hello")
+            assert result.exit_code == 0, "Sandbox should work before being killed"
+
+            # Kill the port-forward process to break the connection
+            if backend._sandbox.port_forward_process:  # type: ignore[attr-defined]
+                backend._sandbox.port_forward_process.terminate()  # type: ignore[attr-defined]
+                try:
+                    backend._sandbox.port_forward_process.wait(timeout=2)  # type: ignore[attr-defined]
+                except Exception:
+                    backend._sandbox.port_forward_process.kill()  # type: ignore[attr-defined]
+
+            yield backend
